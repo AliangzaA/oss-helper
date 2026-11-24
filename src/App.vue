@@ -267,6 +267,7 @@
               <n-button :disabled="working" @click="askUpload">上传</n-button>
               <n-button :disabled="working" @click="askMkdir">新建文件夹</n-button>
               <n-button :disabled="working" @click="askCreateConfig">+ 配置文件</n-button>
+              <n-button :disabled="working || !pickedItems.length" @click="askDownload">下载</n-button>
               <n-button :disabled="working || pickedItems.length !== 1" @click="askRename">改名</n-button>
               <n-button :disabled="working || !pickedItems.length" @click="askRemove">删除</n-button>
               <span class="hint">已选 {{ pickedItems.length }}</span>
@@ -358,6 +359,14 @@
                       配置
                     </button>
                     <button class="hit-act" type="button" :disabled="working" @click="askRenameOne(item)">改名</button>
+                    <button
+                      class="hit-act"
+                      type="button"
+                      :disabled="working"
+                      @click="askDownloadOne(item)"
+                    >
+                      下载
+                    </button>
                     <button
                       v-if="item.type === 'file'"
                       class="hit-act"
@@ -705,6 +714,14 @@ const hitMenuOptions = computed(() => {
   }
 
   options.push({ label: '改名', key: 'rename', disabled: working.value })
+
+  /** 多选时下载文案带数量 */
+  const multiDown = picked.value.includes(item.key) && pickedItems.value.length > 1
+  options.push({
+    label: multiDown ? `下载选中的 ${pickedItems.value.length} 项` : '下载',
+    key: 'download',
+    disabled: working.value
+  })
 
   // 只有文件才有公开地址二维码
   if (item.type === 'file') {
@@ -1735,6 +1752,65 @@ function askRemoveOne(item) {
   askRemove()
 }
 
+/** 下载勾选的文件/文件夹到本机 */
+async function askDownload() {
+  // 没勾选就不要弹
+  if (!pickedItems.value.length) {
+    return
+  }
+
+  // 没选中存储
+  if (!current.value) {
+    return
+  }
+
+  // 浏览器预览下不了桶里的对象
+  if (!window.ossApi || !window.ossApi.download) {
+    findError.value = '请在应用窗口里下载'
+    return
+  }
+
+  working.value = true
+  findError.value = ''
+
+  try {
+    /** 只把类型和 key 交给主进程 */
+    const res = await window.ossApi.download({
+      id: current.value.id,
+      items: pickedItems.value.map((item) => ({
+        type: item.type,
+        key: item.key,
+        name: item.name
+      }))
+    })
+
+    // 用户取消对话框不算失败
+    if (res.canceled) {
+      return
+    }
+
+    // 下载失败写在主区域
+    if (!res.ok) {
+      findError.value = res.error || '下载失败'
+    }
+  } catch (err) {
+    findError.value = err && err.message ? err.message : '下载失败'
+  } finally {
+    working.value = false
+  }
+}
+
+/** 行内下载，只动这一项 */
+function askDownloadOne(item) {
+  // 空行下不了
+  if (!item || !item.key) {
+    return
+  }
+
+  picked.value = [item.key]
+  askDownload()
+}
+
 /** 外网域名用的 region，没填就从 Endpoint 里拆 */
 function regionOf(config) {
   /** 配置里写的地域 */
@@ -2550,6 +2626,18 @@ function onHitMenu(key) {
   // 改名
   if (key === 'rename') {
     askRenameOne(item)
+    return
+  }
+
+  // 下载：若右键落在多选之一上，下整批选中
+  if (key === 'download') {
+    // 多选时整批下
+    if (picked.value.includes(item.key) && pickedItems.value.length > 1) {
+      askDownload()
+      return
+    }
+
+    askDownloadOne(item)
     return
   }
 

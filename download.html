@@ -921,7 +921,10 @@
 
     /**
      * 把 config.json 的 apk 解析成下载地址。
-     * 只写文件名时，跟这份 config.json 放在同一目录。
+     * - http(s)：原样用
+     * - 以 / 开头：从域名根算的桶路径
+     * - 已包含 config 所在目录前缀：当作完整桶路径
+     * - 其它（含 安卓/xxx.apk）：相对这份 config.json 所在目录
      * @param {object} config
      */
     function applyDefaultApk(config) {
@@ -931,10 +934,21 @@
       let next = '';
       if (named.startsWith('http://') || named.startsWith('https://')) {
         next = named;
-      } else if (named.includes('/')) {
-        next = `${origin}/${named.replace(/^\/+/, '')}`;
       } else {
-        next = `${origin}/${config._dir || ''}${named}`;
+        /** 去掉开头斜杠后的路径 */
+        const clean = named.replace(/^\/+/, '');
+        /** config.json 所在目录，如 apk/大湃/ */
+        const dir = String(config._dir || '');
+        /** 用户写成 /apk/... 或已经带上 config 目录前缀，都按桶根完整路径 */
+        const fromRoot = named.startsWith('/') || (dir && clean.startsWith(dir));
+
+        // 完整桶路径直接拼域名
+        if (fromRoot) {
+          next = `${origin}/${clean}`;
+        } else {
+          // 相对 config 目录：大湃2.0.6.apk 或 安卓/大湃2.0.6.apk
+          next = `${origin}/${dir}${clean}`;
+        }
       }
 
       next = next.replace(/([^:]\/)\/+/g, '$1');

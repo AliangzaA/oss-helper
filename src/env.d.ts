@@ -127,6 +127,26 @@ interface Window {
       error?: string
       file?: string
     }>
+    /** 下载勾选的文件或文件夹到本机 */
+    download: (data: {
+      id: string
+      items: Array<{ type: string; key: string; name?: string }>
+    }) => Promise<{
+      ok: boolean
+      error?: string
+      canceled?: boolean
+      downloaded?: number
+      file?: string
+    }>
+    readText: (data: { id: string; key: string }) => Promise<{
+      ok: boolean
+      error?: string
+      content: string
+    }>
+    saveText: (data: { id: string; key: string; text: string }) => Promise<{
+      ok: boolean
+      error?: string
+    }>
   }
   /** 版本检测与更新相关接口 */
   updaterApi?: {

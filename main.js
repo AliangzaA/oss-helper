@@ -534,6 +534,95 @@ function bindStore() {
       }
     }
   })
+  ipcMain.handle('oss:download', async (event, payload) => {
+    /** 当前这条配置 */
+    const hit = storeById(payload && payload.id)
+
+    // 没有配置就下不了
+    if (!hit) {
+      return { ok: false, error: '没有这条 OSS 配置', downloaded: 0 }
+    }
+
+    /** 页面勾选的文件/文件夹 */
+    const items = Array.isArray(payload && payload.items) ? payload.items : []
+
+    // 一个都没选
+    if (!items.length) {
+      return { ok: false, error: '请先选择要下载的文件', downloaded: 0, canceled: false }
+    }
+
+    /** 挂到主窗口上，避免对话框跑到别的窗后面 */
+    const host = BrowserWindow.fromWebContents(event.sender) || win
+    /** 是否只有一个文件、没有文件夹：这时用「另存为」更顺手 */
+    const singleFile =
+      items.length === 1 && items[0] && items[0].type === 'file' && items[0].key
+    /** 用户选的本地路径 */
+    let dest = ''
+    /** file=另存为完整路径，dir=保存到目录 */
+    let mode = 'dir'
+
+    // 单个文件弹出另存为
+    if (singleFile) {
+      /** 默认文件名 */
+      const name = path.basename(String(items[0].key))
+      /** 另存为对话框 */
+      const result = host
+        ? await dialog.showSaveDialog(host, {
+            title: '下载文件',
+            defaultPath: name
+          })
+        : await dialog.showSaveDialog({
+            title: '下载文件',
+            defaultPath: name
+          })
+
+      // 用户取消
+      if (result.canceled || !result.filePath) {
+        return { ok: false, error: '', downloaded: 0, canceled: true }
+      }
+
+      dest = result.filePath
+      mode = 'file'
+    } else {
+      /** 多文件或含文件夹：选一个目录再往里落 */
+      const result = host
+        ? await dialog.showOpenDialog(host, {
+            title: '选择保存目录',
+            properties: ['openDirectory', 'createDirectory']
+          })
+        : await dialog.showOpenDialog({
+            title: '选择保存目录',
+            properties: ['openDirectory', 'createDirectory']
+          })
+
+      // 用户取消
+      if (result.canceled || !result.filePaths[0]) {
+        return { ok: false, error: '', downloaded: 0, canceled: true }
+      }
+
+      dest = result.filePaths[0]
+      mode = 'dir'
+    }
+
+    try {
+      /** 下载结果 */
+      const data = await oss.download(hit, items, dest, mode)
+
+      // 下完打开所在目录，方便用户找到文件
+      if (data.file) {
+        shell.showItemInFolder(data.file)
+      }
+
+      return { ok: true, error: '', canceled: false, ...data }
+    } catch (err) {
+      return {
+        ok: false,
+        error: err && err.message ? err.message : '下载失败',
+        downloaded: 0,
+        canceled: false
+      }
+    }
+  })
 }
 
 /** 配置应用顶栏菜单：macOS 仅保留必要主菜单并隐藏 Edit 保持快捷键生效，Windows/Linux 清空菜单 */

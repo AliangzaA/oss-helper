@@ -1,6 +1,7 @@
-// 用已保存的 OSS 配置列目录、按名字查找，以及上传、建目录、删除、改名
+// 用已保存的 OSS 配置列目录、按名字查找，以及上传、建目录、删除、改名、下载
 const OSS = require('ali-oss')
 const path = require('path')
+const fs = require('fs')
 
 /** 一层最多翻多少页，避免大目录把窗口卡死 */
 const pageCap = 20
@@ -887,6 +888,140 @@ async function readText(config, key) {
 }
 
 /**
+ * 展开选中项为待下载文件列表（文件夹会递归拉出里面的对象）
+ * @param {object} client
+ * @param {{ type: string, key: string, name?: string }[]} items
+ * @returns {Promise<Array<{ key: string, rel: string }>>}
+ */
+async function expandDownload(client, items) {
+  /** 待落盘的对象 */
+  const out = []
+  /** 已经收过的 key，避免重复勾选导致写两次 */
+  const seen = new Set()
+
+  for (const item of items || []) {
+    /** 对象类型 */
+    const type = item && item.type
+    /** 桶内完整路径 */
+    const key = String((item && item.key) || '')
+
+    // 空项跳过
+    if (!key) {
+      continue
+    }
+
+    // 单文件：相对名就是文件名
+    if (type === 'file') {
+      // 同一文件勾了多次只下一次
+      if (seen.has(key)) {
+        continue
+      }
+
+      seen.add(key)
+      out.push({
+        key,
+        rel: path.basename(key)
+      })
+      continue
+    }
+
+    // 只认文件夹，其它类型忽略
+    if (type !== 'folder') {
+      continue
+    }
+
+    /** 目录前缀，没有尾斜杠就补上，才能列全子对象 */
+    const head = key.endsWith('/') ? key : `${key}/`
+    /** 目录顶层名，本地要建成同名文件夹 */
+    const base = path.basename(key.replace(/\/$/, '')) || 'folder'
+    /** 这个前缀下的全部对象 */
+    const keys = await listAllKeys(client, head)
+
+    for (const objKey of keys) {
+      // 目录占位对象没有实体内容，不用落盘
+      if (!objKey || objKey.endsWith('/')) {
+        continue
+      }
+
+      // 已经因单文件勾选收过
+      if (seen.has(objKey)) {
+        continue
+      }
+
+      /** 去掉目录前缀后的相对路径 */
+      const rest = objKey.slice(head.length)
+      // 前缀对不上就跳过，避免写出奇怪路径
+      if (!rest) {
+        continue
+      }
+
+      seen.add(objKey)
+      out.push({
+        key: objKey,
+        rel: `${base}/${rest}`.replace(/\\/g, '/')
+      })
+    }
+  }
+
+  return out
+}
+
+/**
+ * 把选中的 OSS 对象下载到本地
+ * @param {object} config
+ * @param {{ type: string, key: string, name?: string }[]} items
+ * @param {string} dest - 单文件完整路径，或多文件时的目标目录
+ * @param {'file'|'dir'} mode
+ * @returns {Promise<{ downloaded: number, file: string }>}
+ */
+async function download(config, items, dest, mode) {
+  /** 大文件放宽超时 */
+  const client = openClient(config, 10 * 60 * 1000)
+  /** 展开后的待下文件 */
+  const list = await expandDownload(client, items)
+
+  // 勾的全是空文件夹就没东西可下
+  if (!list.length) {
+    throw new Error('没有可下载的文件')
+  }
+
+  /** 目标路径，避免空串 */
+  const target = String(dest || '')
+  // 用户取消或对话框没给路径
+  if (!target) {
+    throw new Error('未选择保存位置')
+  }
+
+  /** 成功个数 */
+  let downloaded = 0
+  /** 最后一个落盘路径，方便打开所在目录 */
+  let lastFile = ''
+
+  for (const entry of list) {
+    /** 这一条要写入的本地绝对路径 */
+    let localPath = ''
+
+    // 单文件直接写到用户选的完整路径
+    if (mode === 'file') {
+      localPath = target
+    } else {
+      localPath = path.join(target, ...entry.rel.split('/'))
+    }
+
+    /** 父目录，文件夹下载时要先建出来 */
+    const parent = path.dirname(localPath)
+    fs.mkdirSync(parent, { recursive: true })
+
+    // 直接写盘，避免整文件进内存
+    await client.get(entry.key, localPath)
+    downloaded += 1
+    lastFile = localPath
+  }
+
+  return { downloaded, file: lastFile }
+}
+
+/**
  * 将文本内容上传或覆盖到 OSS 存储桶指定 key
  * @param {Object} config - OSS 连接配置
  * @param {string} key - 对象在桶中的完整路径
@@ -931,5 +1066,6 @@ module.exports = {
   rename,
   listLogos,
   readText,
-  saveText
+  saveText,
+  download
 }

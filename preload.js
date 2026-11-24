@@ -60,7 +60,9 @@ contextBridge.exposeInMainWorld('ossApi', {
   /** 读取 OSS 上的文本或 JSON 文件内容 */
   readText: (data) => ipcRenderer.invoke('oss:readText', data),
   /** 保存文本或 JSON 覆盖 OSS 上的文件 */
-  saveText: (data) => ipcRenderer.invoke('oss:saveText', data)
+  saveText: (data) => ipcRenderer.invoke('oss:saveText', data),
+  /** 把勾选的文件/文件夹下载到本机 */
+  download: (data) => ipcRenderer.invoke('oss:download', data)
 })
 
 contextBridge.exposeInMainWorld('updaterApi', {
