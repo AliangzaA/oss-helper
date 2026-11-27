@@ -482,8 +482,13 @@ function bindStore() {
     }
 
     try {
+      /** 读取选项：支持按目录加载及回退全局 Logo 目录 */
+      const options = {
+        dir: payload && typeof payload.dir === 'string' ? payload.dir : undefined,
+        fallbackGlobal: Boolean(payload && payload.fallbackGlobal)
+      }
       /** 桶里这一层的图片 */
-      const data = await oss.listLogos(hit)
+      const data = await oss.listLogos(hit, options)
       return { ok: true, error: '', ...data }
     } catch (err) {
       return {

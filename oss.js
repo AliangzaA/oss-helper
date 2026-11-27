@@ -753,29 +753,22 @@ function logoHead(config) {
 }
 
 /**
- * 列出桶里 Logo 目录这一层的图片，收成页面能显示的 data URL
- * @param {object} config
+ * 扫描指定目录这一层的 Logo 图片并转为页面可用的 data URL
+ * @param {object} client - OSS 客户端
+ * @param {string} head - 当前要扫描的目录前缀（空串表示桶根，非空带尾斜杠）
+ * @returns {Promise<Array<{ name: string, key: string, src: string }>>}
  */
-async function listLogos(config) {
-  /** 真正去列的前缀 */
-  const head = logoHead(config)
-
-  // 没配目录就没有 Logo
-  if (!head) {
-    return { files: [] }
-  }
-
-  /** 客户端 */
-  const client = openClient(config)
-  /** 页面要的缩略图 */
+async function scanLogoDir(client, head) {
+  /** 页面要的缩略图列表 */
   const files = []
   /** 翻页游标 */
   let token = null
 
   do {
-    /** 不加 delimiter，避免没尾斜杠时文件被收成子目录 */
+    /** 本页查询：head 为空或带尾斜杠时使用 delimiter 只列当前层，避免被子目录拖慢 */
     const query = {
       prefix: head,
+      delimiter: '/',
       'max-keys': 100
     }
 
@@ -784,7 +777,7 @@ async function listLogos(config) {
       query['continuation-token'] = token
     }
 
-    /** 本页 */
+    /** 本页返回 */
     const page = await client.listV2(query)
     token = page.nextContinuationToken || null
 
@@ -794,7 +787,7 @@ async function listLogos(config) {
         continue
       }
 
-      // 必须还在 Logo 目录里
+      // 必须还在目标目录里
       if (!obj.name.startsWith(head)) {
         continue
       }
@@ -851,7 +844,57 @@ async function listLogos(config) {
   } while (token && files.length < 40)
 
   files.sort((a, b) => a.name.localeCompare(b.name, 'zh'))
-  return { files }
+  return files
+}
+
+/**
+ * 列出桶里指定目录或全局 Logo 目录这一层的图片，收成页面能显示的 data URL
+ * @param {object} config - OSS 连接配置
+ * @param {object} [options] - 可选读取参数
+ * @param {string} [options.dir] - 优先读取的目录前缀（例如配置文件或安装包所在目录）
+ * @param {boolean} [options.fallbackGlobal] - 指定目录没有图片时，是否回退到全局 logoDir
+ * @returns {Promise<{ files: Array<{ name: string, key: string, src: string }>, source: 'dir'|'global', dir: string }>}
+ */
+async function listLogos(config, options = {}) {
+  /** 客户端 */
+  const client = openClient(config)
+  /** 全局配置的 Logo 目录 */
+  const globalHead = logoHead(config)
+  /** 是否显式指定了目标目录 */
+  const hasDir = options && typeof options.dir === 'string'
+
+  // 优先读取指定目录（通常是 config.json / 安装包所在同目录）
+  if (hasDir) {
+    /** 规范化后的目标目录前缀 */
+    const targetHead = dirPrefix(config, options.dir)
+    /** 当前目录读到的图片列表 */
+    const dirFiles = await scanLogoDir(client, targetHead)
+
+    // 同目录找到了图片就直接返回
+    if (dirFiles.length > 0) {
+      return { files: dirFiles, source: 'dir', dir: targetHead }
+    }
+
+    // 同目录没图且允许兜底时，回退读取全局 Logo 目录以兼容旧结构
+    if (options.fallbackGlobal && globalHead && globalHead !== targetHead) {
+      /** 全局 Logo 目录读到的图片列表 */
+      const globalFiles = await scanLogoDir(client, globalHead)
+      if (globalFiles.length > 0) {
+        return { files: globalFiles, source: 'global', dir: globalHead }
+      }
+    }
+
+    return { files: [], source: 'dir', dir: targetHead }
+  }
+
+  // 未指定目录时沿用全局 Logo 目录
+  if (!globalHead) {
+    return { files: [], source: 'global', dir: '' }
+  }
+
+  /** 全局 Logo 目录读到的图片列表 */
+  const files = await scanLogoDir(client, globalHead)
+  return { files, source: 'global', dir: globalHead }
 }
 
 /**

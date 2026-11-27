@@ -190,7 +190,7 @@
                 <n-input v-model:value="draft.domain" placeholder="dlyepaiapp.com，APK 下载用这个" />
               </n-form-item>
               <n-form-item label="Logo 目录（可选）" path="logoDir">
-                <n-input v-model:value="draft.logoDir" placeholder="apk/logo/，也可只填 logo（相对默认目录）" />
+                <n-input v-model:value="draft.logoDir" placeholder="可留空；同目录未放 Logo 时从此目录兜底读取" />
               </n-form-item>
             </n-form>
 
@@ -457,26 +457,31 @@
         </n-radio-group>
         <p v-if="codeHint" class="err">{{ codeHint }}</p>
         <p v-else-if="codeNote" class="hint where">{{ codeNote }}</p>
-        <p v-if="codeLogoErr" class="err">{{ codeLogoErr }}</p>
+        <p v-if="codeLogoLoading" class="hint where">正在读取可选 Logo...</p>
+        <p v-else-if="codeLogoErr" class="err">{{ codeLogoErr }}</p>
         <div v-else-if="codeLogos.length" class="logo-pick">
-          <p class="hint">中间 Logo</p>
+          <p class="hint">
+            中间 Logo
+            <span v-if="codeLogoSource === 'global'">（当前目录无图，已回退全局 Logo 目录）</span>
+            <span v-else>（当前目录）</span>
+          </p>
           <div class="logo-list">
-            <button class="logo-item" :class="{ on: !codeLogo }" type="button" @click="codeLogo = ''">无</button>
+            <button class="logo-item" :class="{ on: !codeLogo }" type="button" @click="pickCodeLogo('')">无</button>
             <button
               v-for="logo in codeLogos"
-              :key="logo.name"
+              :key="logo.key || logo.name"
               class="logo-item"
               :class="{ on: codeLogo === logo.name }"
               :title="logo.name"
               type="button"
-              @click="codeLogo = logo.name"
+              @click="pickCodeLogo(logo)"
             >
               <img :src="logo.src" :alt="logo.name" />
             </button>
           </div>
         </div>
-        <p v-else-if="current && current.logoDir" class="hint where">这个目录里没有 png / jpg / webp 图片</p>
-        <p v-else class="hint where">要在二维码中间放 Logo，先在 OSS 配置里填桶中的 Logo 目录</p>
+        <p v-else-if="current && current.logoDir" class="hint where">当前目录和全局 Logo 目录都没有 png / jpg / webp 图片</p>
+        <p v-else class="hint where">将 png / jpg / webp 图片上传到安装包同目录，即可放到二维码中间</p>
         <img v-if="codeSrc" class="code-img" :src="codeSrc" alt="二维码" />
         <template #footer>
           <n-space justify="end">
@@ -551,6 +556,51 @@
                   placeholder="留空即可；直接点击任意 APK 的二维码更灵活"
                   clearable
                 />
+              </n-form-item>
+              <n-form-item label="应用 Logo (可选)">
+                <div class="config-logo-field">
+                  <p v-if="configLogosLoading" class="hint config-logo-note">正在读取当前目录图片...</p>
+                  <p v-else-if="configLogosErr" class="err config-logo-note">{{ configLogosErr }}</p>
+                  <template v-else-if="configLogos.length">
+                    <div class="logo-list config-logo-list">
+                      <button
+                        class="logo-item"
+                        :class="{ on: !configDraft.logo }"
+                        type="button"
+                        @click="configDraft.logo = ''"
+                      >
+                        无
+                      </button>
+                      <button
+                        v-for="logo in configLogos"
+                        :key="logo.key || logo.name"
+                        class="logo-item"
+                        :class="{ on: isConfigLogoSelected(logo) }"
+                        :title="logo.name"
+                        type="button"
+                        @click="configDraft.logo = logo.name"
+                      >
+                        <img :src="logo.src" :alt="logo.name" />
+                      </button>
+                    </div>
+                    <p class="hint config-logo-note">
+                      <template v-if="configDraft.logo">
+                        已选：{{ configDraft.logo }}
+                        <span v-if="!hasMatchedConfigLogo">（不在当前目录图片中，可点击上方替换或点“无”清除）</span>
+                      </template>
+                      <template v-else>未选择；下载页默认尝试同目录 logo.png</template>
+                    </p>
+                  </template>
+                  <template v-else>
+                    <div v-if="configDraft.logo" class="config-logo-legacy">
+                      <span class="hint">当前配置：{{ configDraft.logo }}</span>
+                      <n-button size="tiny" quaternary @click="configDraft.logo = ''">清除</n-button>
+                    </div>
+                    <p class="hint config-logo-note">
+                      当前目录暂无 png / jpg / webp 图片；上传到与 config.json 同目录即可在此选取
+                    </p>
+                  </template>
+                </div>
               </n-form-item>
             </n-form>
             <p class="hint" style="font-size: 12px; margin-top: -8px;">
@@ -789,8 +839,24 @@ const configDraft = reactive({
   name: '',
   appleUrl: '',
   googleUrl: '',
-  apk: ''
+  apk: '',
+  logo: ''
 })
+
+/** 编辑 config.json 时保留表单之外的附加字段，避免保存覆盖丢失 */
+const configExtra = ref({})
+
+/** 配置文件所在目录读到的可选 Logo 列表 */
+const configLogos = ref([])
+
+/** 配置文件可选 Logo 加载状态 */
+const configLogosLoading = ref(false)
+
+/** 配置文件可选 Logo 加载错误提示 */
+const configLogosErr = ref('')
+
+/** 配置文件 Logo 加载序号，防止异步竞态覆盖 */
+let configLogoSeq = 0
 
 /** 配置文件源码文本 */
 const configRawText = ref('')
@@ -835,8 +901,20 @@ const codeSrc = ref('')
 /** 当前选中的 Logo 文件名，空就是不贴 */
 const codeLogo = ref('')
 
+/** 最近一次选中的 Logo 在桶里的完整路径 */
+let lastCodeLogoKey = ''
+
 /** Logo 目录里读到的图片 */
 const codeLogos = ref([])
+
+/** 当前二维码可选 Logo 的来源（dir 同目录，global 全局兜底） */
+const codeLogoSource = ref('dir')
+
+/** 正在读取二维码可选 Logo */
+const codeLogoLoading = ref(false)
+
+/** 二维码 Logo 加载序号，防止切换过快时串台 */
+let codeLogoSeq = 0
 
 /** 读 Logo 失败的原因 */
 const codeLogoErr = ref('')
@@ -2096,29 +2174,130 @@ async function askCode(item) {
   }
 
   codeShow.value = true
-  loadLogos()
+  loadLogos(item)
 }
 
-/** 读当前配置的 Logo 目录 */
-async function loadLogos() {
+/**
+ * 在候选 Logo 列表中匹配配置里的 logo 字段（支持文件名、桶内路径或完整 URL）
+ * @param {Array<{ name: string, key?: string }>} list - 候选图片列表
+ * @param {string} rawLogo - 配置里的 logo 值
+ * @returns {{ name: string, key?: string } | null}
+ */
+function findMatchingLogo(list, rawLogo) {
+  /** 去掉首尾空白后的原始配置值 */
+  const val = String(rawLogo || '').trim()
+  if (!val || !Array.isArray(list) || !list.length) {
+    return null
+  }
+
+  /** 剥离域名和开头斜杠后的相对路径 */
+  let clean = val.replace(/^\/+/, '')
+  if (/^https?:\/\//i.test(val)) {
+    try {
+      clean = decodeURIComponent(new URL(val).pathname).replace(/^\/+/, '')
+    } catch {
+      clean = val
+    }
+  }
+
+  return list.find((entry) => entry.name === clean || (entry.key && entry.key === clean)) || null
+}
+
+/**
+ * 读取指定目录下 config.json 里配置的 logo 字段
+ * @param {string} storeId - 当前 OSS 存储配置 ID
+ * @param {string} dir - 目录前缀
+ * @returns {Promise<string>} 配置里的 logo 字符串，没有或失败则返回空串
+ */
+async function readConfigPreferredLogo(storeId, dir) {
+  if (!window.ossApi || !window.ossApi.readText) {
+    return ''
+  }
+
+  try {
+    /** 读取同目录 config.json 文本 */
+    const res = await window.ossApi.readText({
+      id: storeId,
+      key: `${dir}config.json`
+    })
+    if (!res || !res.ok || !res.content) {
+      return ''
+    }
+
+    /** 解析后的 JSON 对象 */
+    const parsed = JSON.parse(res.content)
+    return parsed && typeof parsed.logo === 'string' ? parsed.logo.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 手工切换二维码中间选中的 Logo，并记录桶内完整路径
+ * @param {object|string} target - 选中的 Logo 对象或空串
+ */
+function pickCodeLogo(target) {
+  if (!target) {
+    codeLogo.value = ''
+    lastCodeLogoKey = ''
+    return
+  }
+
+  codeLogo.value = target.name || ''
+  lastCodeLogoKey = target.key || ''
+}
+
+/**
+ * 读当前文件所在目录的 Logo（无图时自动回退全局 Logo 目录），并联动 config.json 默认选中
+ * @param {object} [item] - 触发二维码弹窗的文件条目
+ */
+async function loadLogos(item) {
+  /** 本次加载序号，避免快速切换弹窗时旧响应覆盖新结果 */
+  const seq = ++codeLogoSeq
+  /** 目标文件对象 */
+  const targetItem = item || codeItem.value
+  /** 文件所在目录（与 config.json 同文件夹） */
+  const targetDir = targetItem ? folderOf(targetItem.key) : String(place.value || current.value?.prefix || '')
+
   codeLogoErr.value = ''
+  codeLogos.value = []
+  codeLogo.value = ''
+  codeLogoSource.value = 'dir'
 
   // 没选中存储
   if (!current.value) {
-    codeLogos.value = []
     return
   }
 
   // 预加载没带上这条接口，多半没重启
   if (!window.ossApi || !window.ossApi.logos) {
-    codeLogos.value = []
     codeLogoErr.value = '请完全退出后重新打开应用'
     return
   }
 
+  /** 当前视图是否正好是目标目录的完整列表，可免去无效的 config.json 探测 */
+  const browsingHere =
+    !String(keyword.value || '').trim() && String(place.value || '') === targetDir && !truncated.value
+  /** 仅当存在或可能存在 config.json 时才去读取默认 Logo 字段 */
+  const shouldReadConfig = !browsingHere || hasConfigFile(hits.value)
+
+  codeLogoLoading.value = true
+
   try {
-    /** 主进程按配置里的 Logo 目录去桶里拉图 */
-    const res = await window.ossApi.logos({ id: current.value.id })
+    /** 并行读取候选 Logo 列表和同目录 config.json 指定的默认 Logo */
+    const [res, preferredLogo] = await Promise.all([
+      window.ossApi.logos({
+        id: current.value.id,
+        dir: targetDir,
+        fallbackGlobal: true
+      }),
+      shouldReadConfig ? readConfigPreferredLogo(current.value.id, targetDir) : Promise.resolve('')
+    ])
+
+    // 弹窗已切走或重新打开，丢弃过期结果
+    if (seq !== codeLogoSeq) {
+      return
+    }
 
     // 目录不在或没权限
     if (!res.ok) {
@@ -2128,17 +2307,36 @@ async function loadLogos() {
     }
 
     codeLogos.value = res.files || []
+    codeLogoSource.value = res.source || 'dir'
 
-    // 上次选的文件已经不在了
-    if (!codeLogos.value.some((item) => item.name === codeLogo.value)) {
-      codeLogo.value = ''
+    /** 优先命中同目录 config.json 配置的 Logo */
+    const preferred = preferredLogo ? findMatchingLogo(codeLogos.value, preferredLogo) : null
+    if (preferred) {
+      codeLogo.value = preferred.name
+      lastCodeLogoKey = preferred.key || ''
+    } else {
+      /** 未配置 config.logo 时，仅当上一次选中的同一桶内路径仍在当前列表才保留 */
+      const kept = lastCodeLogoKey
+        ? codeLogos.value.find((entry) => entry.key && entry.key === lastCodeLogoKey)
+        : null
+      codeLogo.value = kept ? kept.name : ''
+      lastCodeLogoKey = kept ? kept.key || '' : ''
     }
   } catch (err) {
+    if (seq !== codeLogoSeq) {
+      return
+    }
     codeLogos.value = []
     codeLogoErr.value = err && err.message ? err.message : '读取 Logo 失败'
+  } finally {
+    if (seq === codeLogoSeq) {
+      codeLogoLoading.value = false
+    }
   }
 
-  await drawCode()
+  if (seq === codeLogoSeq) {
+    await drawCode()
+  }
 }
 
 /** 把 data URL 载成图片，用来叠 Logo */
@@ -2152,7 +2350,59 @@ function loadImg(src) {
   })
 }
 
-/** 二维码中间留白再贴 Logo，周围留一圈白边 */
+/** 高清二维码输出边长（像素）；弹窗内按 280px 缩略预览，保存为高清 PNG */
+const QR_OUTPUT_SIZE = 1024
+
+/**
+ * 对大幅高分辨率 Logo 做分步降采样，避免单步大幅缩小导致边缘发糊或锯齿
+ * @param {HTMLImageElement} img - 已加载的原始 Logo 位图
+ * @param {number} targetW - 目标绘制宽度
+ * @param {number} targetH - 目标绘制高度
+ * @returns {HTMLImageElement | HTMLCanvasElement} 可直接用于 drawImage 的图像源
+ */
+function downscaleImage(img, targetW, targetH) {
+  /** 当前工作宽度 */
+  let curW = img.naturalWidth || img.width || targetW
+  /** 当前工作高度 */
+  let curH = img.naturalHeight || img.height || targetH
+
+  // 原图未超过目标尺寸两倍时无需分步，直接由主画布高质量绘制即可
+  if (curW <= targetW * 2 && curH <= targetH * 2) {
+    return img
+  }
+
+  /** 当前参与迭代缩放的图像源 */
+  let source = img
+
+  // 每次最多缩小一半，逐步逼近目标尺寸以保留锐利细节
+  while (curW * 0.5 >= targetW * 1.2 && curH * 0.5 >= targetH * 1.2) {
+    /** 本轮缩小后的宽度 */
+    const nextW = Math.max(targetW, Math.round(curW * 0.5))
+    /** 本轮缩小后的高度 */
+    const nextH = Math.max(targetH, Math.round(curH * 0.5))
+    /** 中间离屏画布 */
+    const stepCanvas = document.createElement('canvas')
+    stepCanvas.width = nextW
+    stepCanvas.height = nextH
+    /** 中间离屏画笔 */
+    const stepCtx = stepCanvas.getContext('2d')
+
+    if (!stepCtx) {
+      return source
+    }
+
+    stepCtx.imageSmoothingEnabled = true
+    stepCtx.imageSmoothingQuality = 'high'
+    stepCtx.drawImage(source, 0, 0, nextW, nextH)
+    source = stepCanvas
+    curW = nextW
+    curH = nextH
+  }
+
+  return source
+}
+
+/** 二维码中间留白再贴 Logo，周围留一圈白边并保持高清与原图比例 */
 async function stampLogo(qrSrc, logoSrc) {
   /** 原二维码 */
   const qr = await loadImg(qrSrc)
@@ -2171,24 +2421,47 @@ async function stampLogo(qrSrc, logoSrc) {
   }
 
   ctx.drawImage(qr, 0, 0)
-  /** Logo 大约占二维码边长的五分之一 */
+  /** Logo 最大占位边长，约占二维码边长的五分之一 */
   const size = Math.round(qr.width * 0.2)
   /** 白边，避免黑块贴到 Logo */
   const pad = Math.round(size * 0.14)
-  /** 白底方块边长 */
-  const box = size + pad * 2
-  /** 水平居中 */
-  const x = (qr.width - box) / 2
-  /** 垂直居中 */
-  const y = (qr.height - box) / 2
+  /** 原图宽度 */
+  const srcW = logo.naturalWidth || logo.width || size
+  /** 原图高度 */
+  const srcH = logo.naturalHeight || logo.height || size
+  /** 等比适配到占位正方形内的缩放系数，避免非正方形 Logo 拉伸变糊 */
+  const scale = Math.min(size / srcW, size / srcH)
+  /** 等比缩放后的 Logo 绘制宽度 */
+  const drawW = Math.max(1, Math.round(srcW * scale))
+  /** 等比缩放后的 Logo 绘制高度 */
+  const drawH = Math.max(1, Math.round(srcH * scale))
+  /** 白底方块宽度 */
+  const boxW = drawW + pad * 2
+  /** 白底方块高度 */
+  const boxH = drawH + pad * 2
+  /** 水平居中起点（整数对齐避免半像素模糊） */
+  const boxX = Math.round((qr.width - boxW) / 2)
+  /** 垂直居中起点（整数对齐避免半像素模糊） */
+  const boxY = Math.round((qr.height - boxH) / 2)
+
   ctx.fillStyle = '#fff'
-  ctx.fillRect(x, y, box, box)
-  ctx.drawImage(logo, x + pad, y + pad, size, size)
+  ctx.fillRect(boxX, boxY, boxW, boxH)
+
+  /** 分步降采样后的清晰 Logo 图像源 */
+  const crispLogo = downscaleImage(logo, drawW, drawH)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(crispLogo, boxX + pad, boxY + pad, drawW, drawH)
   return canvas.toDataURL('image/png')
 }
 
+/** 二维码绘制序号，防止并发重绘时旧图覆盖新图 */
+let drawCodeSeq = 0
+
 /** 把当前地址画成二维码，有 Logo 就叠到中间 */
 async function drawCode() {
+  /** 本次绘制序号 */
+  const seq = ++drawCodeSeq
   /** 要画进二维码的地址 */
   const url = codeUrl.value
 
@@ -2199,25 +2472,25 @@ async function drawCode() {
   }
 
   try {
-    /** 先画完整二维码，容错开高一点，中间挖掉还能扫 */
+    /** 先画完整高清二维码，容错开高一点，中间挖掉还能扫 */
     const base = await QRCode.toDataURL(url, {
-      width: 280,
+      width: QR_OUTPUT_SIZE,
       margin: 1,
       errorCorrectionLevel: 'H',
       color: { dark: '#0f1419', light: '#ffffff' }
     })
     /** 选中的那张 Logo */
     const logo = codeLogos.value.find((item) => item.name === codeLogo.value)
+    /** 本次绘制得到的图片 URL */
+    const nextSrc = logo ? await stampLogo(base, logo.src) : base
 
-    // 没选 Logo 就用原图
-    if (!logo) {
-      codeSrc.value = base
-      return
+    if (seq === drawCodeSeq) {
+      codeSrc.value = nextSrc
     }
-
-    codeSrc.value = await stampLogo(base, logo.src)
   } catch {
-    codeSrc.value = ''
+    if (seq === drawCodeSeq) {
+      codeSrc.value = ''
+    }
   }
 }
 
@@ -2308,6 +2581,107 @@ async function saveCode() {
 }
 
 /**
+ * 判断配置文件表单里的 logo 字段是否命中当前目录列表里的某张图片
+ * @param {{ name: string, key?: string }} logo - 同目录图片项
+ * @returns {boolean}
+ */
+function isConfigLogoSelected(logo) {
+  return Boolean(logo && findMatchingLogo([logo], configDraft.logo))
+}
+
+/** 当前配置草稿里的 logo 是否匹配到同目录图片列表 */
+const hasMatchedConfigLogo = computed(() => {
+  return Boolean(findMatchingLogo(configLogos.value, configDraft.logo))
+})
+
+/**
+ * 将表单草稿与保留的附加字段合并为 config.json 对象
+ * @returns {Record<string, unknown>}
+ */
+function buildConfigPayload() {
+  /** 合并表单与扩展字段后的配置对象 */
+  const data = {
+    ...(configExtra.value || {}),
+    name: String(configDraft.name || '').trim(),
+    appleUrl: String(configDraft.appleUrl || '').trim(),
+    googleUrl: String(configDraft.googleUrl || '').trim(),
+    apk: String(configDraft.apk || '').trim()
+  }
+  /** 整理后的同目录 Logo 文件名或路径 */
+  const logo = String(configDraft.logo || '').trim()
+
+  // 有选 Logo 时写入，选择「无」时移除该键
+  if (logo) {
+    data.logo = logo
+  } else {
+    delete data.logo
+  }
+
+  return data
+}
+
+/**
+ * 将解析后的 JSON 对象回填到配置表单，同时保留表单外的未知字段
+ * @param {Record<string, unknown>} parsed - 已解析的 JSON 对象
+ * @param {{ name?: string, apk?: string }} [fallbacks] - 缺失字段时的默认回退值
+ */
+function applyParsedConfig(parsed, fallbacks = {}) {
+  const { name, appleUrl, googleUrl, apk, logo, ...rest } = parsed || {}
+  configExtra.value = rest
+  configDraft.name = name || fallbacks.name || ''
+  configDraft.appleUrl = appleUrl || ''
+  configDraft.googleUrl = googleUrl || ''
+  configDraft.apk = apk || fallbacks.apk || ''
+  configDraft.logo = typeof logo === 'string' ? logo : ''
+}
+
+/**
+ * 加载配置文件同目录下的可选 Logo 图片（不回退全局目录）
+ * @param {string} dir - config.json 所在目录前缀
+ */
+async function loadConfigLogos(dir) {
+  /** 本次加载序号，防止连续打开弹窗时旧结果覆盖 */
+  const seq = ++configLogoSeq
+  configLogos.value = []
+  configLogosErr.value = ''
+
+  if (!current.value || !window.ossApi || !window.ossApi.logos) {
+    return
+  }
+
+  configLogosLoading.value = true
+
+  try {
+    /** 仅列出与 config.json 同文件夹的图片 */
+    const res = await window.ossApi.logos({
+      id: current.value.id,
+      dir,
+      fallbackGlobal: false
+    })
+
+    if (seq !== configLogoSeq) {
+      return
+    }
+
+    if (!res.ok) {
+      configLogosErr.value = res.error || '读取同目录图片失败'
+      return
+    }
+
+    configLogos.value = res.files || []
+  } catch (err) {
+    if (seq !== configLogoSeq) {
+      return
+    }
+    configLogosErr.value = err && err.message ? err.message : '读取同目录图片失败'
+  } finally {
+    if (seq === configLogoSeq) {
+      configLogosLoading.value = false
+    }
+  }
+}
+
+/**
  * 打开配置文件编辑弹窗
  * @param {object|null} item 已有的 config.json；新建时传 null
  * @param {string} [dir] 新建时写入的目录，不传就用当前所在目录
@@ -2328,6 +2702,8 @@ async function openConfigModal(item, dir) {
   const folder = item ? '' : String(dir != null ? dir : place.value || current.value?.prefix || '')
   /** 对象在桶里的完整 key */
   const key = item ? item.key : `${folder}config.json`
+  /** 配置文件实际所在目录，用于拉取同目录 Logo 与推测应用名称 */
+  const configDir = folderOf(key)
   configKey.value = key
   configError.value = ''
   configMode.value = 'form'
@@ -2336,7 +2712,7 @@ async function openConfigModal(item, dir) {
   // 从目标目录推测默认应用名称（如 "apk/大湃/" -> "大湃"）
   let defaultAppName = ''
   /** 用来取最后一层名字的路径 */
-  const rawPath = String(item ? place.value || current.value.prefix || '' : folder).replace(/\/$/, '')
+  const rawPath = configDir.replace(/\/$/, '')
   /** 分割后的路径段 */
   const parts = rawPath ? rawPath.split('/') : []
   if (parts.length && parts[parts.length - 1]) {
@@ -2344,15 +2720,19 @@ async function openConfigModal(item, dir) {
   }
 
   // 初始化草稿
+  configExtra.value = {}
   configDraft.name = defaultAppName
   configDraft.appleUrl = ''
   configDraft.googleUrl = ''
   /** 列表中检测到的首个 APK 文件名 */
   const firstApk = apkOptions.value[0]?.value || ''
   configDraft.apk = firstApk
+  configDraft.logo = ''
   configRawText.value = ''
 
   configShow.value = true
+  // 并行加载与 config.json 同文件夹的图片作为可选 Logo
+  loadConfigLogos(configDir)
 
   // 如果点击的是已有文件，从 OSS 读内容并回填
   if (item) {
@@ -2374,11 +2754,8 @@ async function openConfigModal(item, dir) {
       // 尝试解析 JSON 并填充表单
       try {
         const parsed = JSON.parse(res.content)
-        if (parsed && typeof parsed === 'object') {
-          configDraft.name = parsed.name || defaultAppName
-          configDraft.appleUrl = parsed.appleUrl || ''
-          configDraft.googleUrl = parsed.googleUrl || ''
-          configDraft.apk = parsed.apk || firstApk
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          applyParsedConfig(parsed, { name: defaultAppName, apk: firstApk })
         }
       } catch {
         // 如果文件不是合法 JSON，切到源码模式由用户直接修改
@@ -2391,16 +2768,7 @@ async function openConfigModal(item, dir) {
     }
   } else {
     // 新建模式，根据草稿生成初始源码
-    configRawText.value = JSON.stringify(
-      {
-        name: configDraft.name,
-        appleUrl: configDraft.appleUrl,
-        googleUrl: configDraft.googleUrl,
-        apk: configDraft.apk
-      },
-      null,
-      2
-    )
+    configRawText.value = JSON.stringify(buildConfigPayload(), null, 2)
   }
 }
 
@@ -2424,24 +2792,16 @@ function askCreateConfig() {
 /** 监听模式切换，同步表单与源码 */
 watch(configMode, (newMode) => {
   if (newMode === 'raw') {
-    /** 当前表单组装出的对象 */
-    const data = {
-      name: String(configDraft.name || '').trim(),
-      appleUrl: String(configDraft.appleUrl || '').trim(),
-      googleUrl: String(configDraft.googleUrl || '').trim(),
-      apk: String(configDraft.apk || '').trim()
-    }
-    configRawText.value = JSON.stringify(data, null, 2)
+    configRawText.value = JSON.stringify(buildConfigPayload(), null, 2)
   } else {
     try {
       /** 解析源码为对象 */
       const parsed = JSON.parse(configRawText.value)
-      if (parsed && typeof parsed === 'object') {
-        configDraft.name = parsed.name || ''
-        configDraft.appleUrl = parsed.appleUrl || ''
-        configDraft.googleUrl = parsed.googleUrl || ''
-        configDraft.apk = parsed.apk || ''
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        applyParsedConfig(parsed)
         configError.value = ''
+      } else {
+        configError.value = 'JSON 根节点必须是对象，无法切回表单'
       }
     } catch {
       configError.value = '当前 JSON 格式有误，无法切回表单'
@@ -2459,13 +2819,7 @@ async function submitConfigModal() {
   /** 最终待保存的 JSON 文本 */
   let finalJson = ''
   if (configMode.value === 'form') {
-    const data = {
-      name: String(configDraft.name || '').trim(),
-      appleUrl: String(configDraft.appleUrl || '').trim(),
-      googleUrl: String(configDraft.googleUrl || '').trim(),
-      apk: String(configDraft.apk || '').trim()
-    }
-    finalJson = JSON.stringify(data, null, 2)
+    finalJson = JSON.stringify(buildConfigPayload(), null, 2)
   } else {
     try {
       const parsed = JSON.parse(configRawText.value)
@@ -2862,15 +3216,19 @@ function applyPath(data) {
 
 /** 把当前列表写到现在指向的目录 */
 async function writeDisk(nextActive, list) {
+  // 剥离 Vue 响应式 Proxy 壳，防止 Electron IPC 结构化克隆时抛出 An object could not be cloned
+  /** 可安全跨 IPC 传输的纯 JSON 配置列表 */
+  const plainList = JSON.parse(JSON.stringify(Array.isArray(list) ? list : []))
+
   // 浏览器预览没有预加载，只能停在内存里
   if (!window.configApi) {
-    stores.value = list
+    stores.value = plainList
     active.value = nextActive
     diskError.value = '浏览器预览写不了磁盘，请用应用窗口'
     return false
   }
 
-  applyAll(await window.configApi.save({ active: nextActive, stores: list }))
+  applyAll(await window.configApi.save({ active: String(nextActive || ''), stores: plainList }))
   return true
 }
 
@@ -3986,7 +4344,32 @@ onUnmounted(() => {
 
 .logo-item.on {
   border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
   color: var(--accent);
+}
+
+.config-logo-field {
+  width: 100%;
+}
+
+.config-logo-list {
+  margin-top: 0;
+}
+
+.config-logo-note {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.config-logo-legacy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 12px;
+  word-break: break-all;
 }
 
 .code-kind {

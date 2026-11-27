@@ -116,9 +116,11 @@ interface Window {
       item: { type: string; key: string }
       name: string
     }) => Promise<{ ok: boolean; error?: string }>
-    logos: (data: { id: string }) => Promise<{
+    logos: (data: { id: string; dir?: string; fallbackGlobal?: boolean }) => Promise<{
       ok: boolean
       error?: string
+      source?: 'dir' | 'global'
+      dir?: string
       files: Array<{ name: string; src: string; key?: string }>
     }>
     saveQr: (data: { name: string; dataUrl: string }) => Promise<{

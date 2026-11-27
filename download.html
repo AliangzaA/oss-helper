@@ -661,28 +661,47 @@
 
     /** URL 已指定 Logo 时锁定，避免后面 config.json 再盖成别的图 */
     let logoLocked = false;
+    /** URL 里的 logo 参数是否全部加载失败（用于回退 config.logo） */
+    let logoParamFailed = false;
+    /** 已加载到的 config.json 数据，供 URL 参数失败后兜底显示 */
+    let loadedConfig = null;
+
+    /**
+     * 将最终确认的图片地址渲染到页面顶部图标容器
+     * @param {string} url - 图片 URL
+     * @param {string} altText - 图片替代文本
+     */
+    function renderAppLogo(url, altText) {
+      if (!appLogoEl || !url) return;
+      const imgEl = document.createElement('img');
+      imgEl.src = url;
+      imgEl.alt = altText || 'App Logo';
+      appLogoEl.replaceChildren(imgEl);
+    }
 
     /**
      * 智能多源探测加载 Logo，一旦加载成功立即渲染
-     * @param {string[]} candidateUrls
+     * @param {string[]} candidateUrls - 候选图片 URL 列表
      * @param {boolean} [lockAfterLoad] - 来自二维码同款 logo 参数时加载成功即锁定
+     * @param {Function} [onAllFailed] - 全部候选都失败时的回调
      */
-    function tryLoadLogo(candidateUrls, lockAfterLoad) {
+    function tryLoadLogo(candidateUrls, lockAfterLoad, onAllFailed) {
       const urls = candidateUrls.filter(Boolean);
       let index = 0;
 
       function checkNext() {
         // 已被锁定就别再换
         if (logoLocked) return;
-        if (index >= urls.length) return;
+        if (index >= urls.length) {
+          if (typeof onAllFailed === 'function') onAllFailed();
+          return;
+        }
         const currentUrl = urls[index++];
         const img = new Image();
         img.onload = () => {
           // 异步回来时可能已被更高优先级 Logo 锁定
           if (logoLocked) return;
-          if (appLogoEl) {
-            appLogoEl.innerHTML = `<img src="${currentUrl}" alt="App Logo">`;
-          }
+          renderAppLogo(currentUrl, 'App Logo');
           // 二维码选中的那张，后面不要再被 config 覆盖
           if (lockAfterLoad) {
             logoLocked = true;
@@ -697,11 +716,45 @@
       checkNext();
     }
 
+    /**
+     * 按 config.json 的 logo 字段加载图标（未锁定且无有效 URL logo 参数时生效）
+     * @param {object} config - 已解析的 config.json 对象
+     */
+    function applyConfigLogo(config) {
+      if (logoLocked || (logoParam && !logoParamFailed) || !appLogoEl || !config) return;
+      const logoTarget = config.logo || 'logo.png';
+      const logoUrl = (logoTarget.startsWith('http://') || logoTarget.startsWith('https://'))
+        ? logoTarget
+        : `${origin}/${config._dir || ''}${logoTarget}`.replace(/([^:]\/)\/+/g, '$1');
+
+      const testImg = new Image();
+      testImg.onload = () => {
+        // 异步期间可能已被更高优先级 Logo 锁定
+        if (logoLocked) return;
+        renderAppLogo(logoUrl, config.name || 'Logo');
+        // 配置里显式指定了 logo 时锁定，防止较慢返回的通用兜底图覆盖
+        if (config.logo) {
+          logoLocked = true;
+        }
+      };
+      testImg.src = logoUrl;
+    }
+
     // 提前构建 Logo 候选列表并尝试加载
     const cleanApkPath = apkParam.replace(/^https?:\/\/[^\/]+/, '').replace(/^\/+/, '');
     const apkDirParts = cleanApkPath.split('/');
     apkDirParts.pop();
     const apkDir = apkDirParts.join('/');
+
+    /** 未带 logo 参数（或参数图 404）时的兜底探测列表 */
+    const fallbackLogoCandidates = [];
+    if (apkDir) {
+      fallbackLogoCandidates.push(`${origin}/${apkDir}/logo.png`);
+      fallbackLogoCandidates.push(`${origin}/${apkDir}/icon.png`);
+    }
+    fallbackLogoCandidates.push(`${origin}/apk/logo/logo.png`);
+    fallbackLogoCandidates.push(`${origin}/logo.png`);
+    fallbackLogoCandidates.push(`${origin}/icon.png`);
 
     /** 与二维码中间同一张：优先用 URL 里的 logo 参数 */
     const paramLogoCandidates = [];
@@ -720,21 +773,16 @@
           paramLogoCandidates.push(`${origin}/apk/logo/${cleanLogo}`);
         }
       }
-      tryLoadLogo(paramLogoCandidates, true);
-    }
-
-    /** 未带 logo 参数时的兜底探测 */
-    const fallbackLogoCandidates = [];
-    if (apkDir) {
-      fallbackLogoCandidates.push(`${origin}/${apkDir}/logo.png`);
-      fallbackLogoCandidates.push(`${origin}/${apkDir}/icon.png`);
-    }
-    fallbackLogoCandidates.push(`${origin}/apk/logo/logo.png`);
-    fallbackLogoCandidates.push(`${origin}/logo.png`);
-    fallbackLogoCandidates.push(`${origin}/icon.png`);
-
-    // 没带二维码 Logo 参数才走兜底，避免盖住正确图标
-    if (!logoParam) {
+      tryLoadLogo(paramLogoCandidates, true, () => {
+        // 旧 URL 参数指定的 Logo 若已失效（如原目录图被清理），平滑回退到 config.logo 或同目录兜底图
+        logoParamFailed = true;
+        tryLoadLogo(fallbackLogoCandidates, false);
+        if (loadedConfig) {
+          applyConfigLogo(loadedConfig);
+        }
+      });
+    } else {
+      // 没带二维码 Logo 参数直接走同目录/常见兜底探测
       tryLoadLogo(fallbackLogoCandidates, false);
     }
 
@@ -900,21 +948,9 @@
       // 配置里写了默认 APK，就下这个文件。二维码里的 apk 只用来找到这份配置
       applyDefaultApk(config);
 
-      // URL 已带二维码同款 logo 时不要覆盖
-      if (!logoLocked && !logoParam && appLogoEl) {
-        const logoTarget = config.logo || 'logo.png';
-        const logoUrl = (logoTarget.startsWith('http://') || logoTarget.startsWith('https://'))
-          ? logoTarget
-          : `${origin}/${config._dir || ''}${logoTarget}`.replace(/([^:]\/)\/+/g, '$1');
-
-        const testImg = new Image();
-        testImg.onload = () => {
-          // 异步期间可能已被 logo 参数锁定
-          if (logoLocked) return;
-          appLogoEl.innerHTML = `<img src="${logoUrl}" alt="${config.name || 'Logo'}">`;
-        };
-        testImg.src = logoUrl;
-      }
+      // 缓存已拿到的配置，并在未锁定且无有效 URL logo 参数时加载 config.logo
+      loadedConfig = config;
+      applyConfigLogo(config);
 
       return config;
     }
