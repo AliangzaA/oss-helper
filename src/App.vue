@@ -2351,7 +2351,7 @@ function loadImg(src) {
 }
 
 /** 高清二维码输出边长（像素）；弹窗内按 280px 缩略预览，保存为高清 PNG */
-const QR_OUTPUT_SIZE = 1024
+const QR_OUTPUT_SIZE = 2048
 
 /**
  * 对大幅高分辨率 Logo 做分步降采样，避免单步大幅缩小导致边缘发糊或锯齿
@@ -2421,8 +2421,8 @@ async function stampLogo(qrSrc, logoSrc) {
   }
 
   ctx.drawImage(qr, 0, 0)
-  /** Logo 最大占位边长，约占二维码边长的五分之一 */
-  const size = Math.round(qr.width * 0.2)
+  /** Logo 最大占位边长，约占二维码边长的 28%（H 级容错可承受，保证扫码） */
+  const size = Math.round(qr.width * 0.28)
   /** 白边，避免黑块贴到 Logo */
   const pad = Math.round(size * 0.14)
   /** 原图宽度 */
