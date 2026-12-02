@@ -1950,8 +1950,8 @@ function fileUrl(config, key, kind) {
     /** 默认目录前缀，如 'apk/' */
     const prefix = String((config && config.prefix) || '').trim().replace(/^\/+/, '')
 
-    // v= 用来冲掉微信对旧 download.html 的缓存（曾默认显示「示例应用」）
-    return `https://${host}/${prefix}download.html?v=3&apk=${path}`
+    // v= 用来冲掉微信对旧 download.html 的缓存（曾默认显示「示例应用」；v4 起支持中英文案）
+    return `https://${host}/${prefix}download.html?v=4&apk=${path}`
   }
 
   // 自定义域名走绑定的主机
