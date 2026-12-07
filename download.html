@@ -606,6 +606,9 @@
     /** 国内安卓 APK 文件的下载直链 */
     let domesticApkUrl = '';
 
+    /** 这次是否改下 config.harmonyApk。字段为空时纯血鸿蒙仍下原包，旧二维码不受影响 */
+    let usingHarmonyApk = false;
+
     /** 页面 URL 参数解析器 */
     const urlParams = new URLSearchParams(window.location.search);
     /** URL 中传入的 apk 文件路径（例如 apk/大湃/安卓/1.1.10.apk） */
@@ -638,12 +641,17 @@
         statusOverseasHint: '海外网络：请前往 Google Play 获取',
         statusDomesticAndroid: '已识别为国内安卓设备',
         statusDesktopApk: '国内安卓官方安装包（电脑端可直接点击下方下载）',
+        statusHarmony: '已识别为鸿蒙设备',
+        statusDesktopHarmony: '鸿蒙兼容安装包（电脑端可直接点击下方下载）',
         statusDownloading: '安装包正在下载',
         statusChoose: '请选择对应版本下载',
         tagGoogle: '海外安卓',
         tagAndroid: '国内安卓',
+        tagHarmony: '鸿蒙',
         apkSubtitle: '官方高速直链',
         apkTitle: '直接下载安装包 (.apk)',
+        harmonySubtitle: '卓易通可安装',
+        harmonyTitle: '下载鸿蒙兼容包 (.apk)',
         footerTip: '已通过安全与病毒扫描 · 放心下载',
         wechatTitle: '微信内暂不支持直接下载',
         wechatDesc: '请点击右上角 <strong>•••</strong> 菜单<br>选择 <strong>“在浏览器打开”</strong> 即可自动开始下载安装。',
@@ -669,12 +677,17 @@
         statusOverseasHint: 'Overseas network: get it on Google Play',
         statusDomesticAndroid: 'Domestic Android device detected',
         statusDesktopApk: 'Official APK for Android (click below to download on desktop)',
+        statusHarmony: 'HarmonyOS device detected',
+        statusDesktopHarmony: 'HarmonyOS APK (click below to download on desktop)',
         statusDownloading: 'Downloading installer',
         statusChoose: 'Please choose a download option',
         tagGoogle: 'Global',
         tagAndroid: 'China',
+        tagHarmony: 'HarmonyOS',
         apkSubtitle: 'Official direct link',
         apkTitle: 'Download APK directly',
+        harmonySubtitle: 'For Zhuoyitong',
+        harmonyTitle: 'Download HarmonyOS APK',
         footerTip: 'Security & virus scanned · Download safely',
         wechatTitle: 'Downloads are not supported in WeChat',
         wechatDesc: 'Tap <strong>•••</strong> in the top-right corner<br>and choose <strong>“Open in Browser”</strong> to start the download.',
@@ -1054,6 +1067,8 @@
 
       // 配置里写了默认 APK，就下这个文件。二维码里的 apk 只用来找到这份配置
       applyDefaultApk(config);
+      // 纯血鸿蒙再看有没有特供包。没有就停在上一行定好的地址
+      applyHarmonyApk(config);
 
       // 缓存已拿到的配置，并在未锁定且无有效 URL logo 参数时加载 config.logo
       loadedConfig = config;
@@ -1063,27 +1078,45 @@
     }
 
     /**
-     * 把 config.json 的 apk 解析成下载地址。
+     * 纯血鸿蒙。安卓套壳鸿蒙的 UA 只有 HarmonyOS，没有 OpenHarmony，不会进来。
+     * @returns {boolean}
+     */
+    function isPureHarmony() {
+      /** 系统浏览器 UA 里的 OpenHarmony 主版本 */
+      const matched = String(navigator.userAgent || '').match(/OpenHarmony\s+(\d+(?:\.\d+)?)/i);
+      return !!(matched && Number(matched[1]) >= 5);
+    }
+
+    /**
+     * 把 config 里的包路径解析成下载地址。apk 与 harmonyApk 共用这套规则。
      * - http(s)：原样用
      * - 以 / 开头：从域名根算的桶路径
      * - 已包含 config 所在目录前缀：当作完整桶路径
      * - 其它（含 安卓/xxx.apk）：相对这份 config.json 所在目录
-     * @param {object} config
+     * @param {string} named - 配置里的路径
+     * @param {object} config - 已带 _dir 的 config.json
+     * @returns {string}
      */
-    function applyDefaultApk(config) {
-      const named = String((config && config.apk) || '').trim();
-      if (!named) return;
+    function resolvePackageUrl(named, config) {
+      /** 去掉首尾空白后的路径 */
+      const value = String(named || '').trim();
 
+      // 没写路径就没法拼地址
+      if (!value) return '';
+
+      /** 拼好的下载地址 */
       let next = '';
-      if (named.startsWith('http://') || named.startsWith('https://')) {
-        next = named;
+
+      // 绝对地址不再加域名
+      if (value.startsWith('http://') || value.startsWith('https://')) {
+        next = value;
       } else {
         /** 去掉开头斜杠后的路径 */
-        const clean = named.replace(/^\/+/, '');
+        const clean = value.replace(/^\/+/, '');
         /** config.json 所在目录，如 apk/大湃/ */
-        const dir = String(config._dir || '');
+        const dir = String((config && config._dir) || '');
         /** 用户写成 /apk/... 或已经带上 config 目录前缀，都按桶根完整路径 */
-        const fromRoot = named.startsWith('/') || (dir && clean.startsWith(dir));
+        const fromRoot = value.startsWith('/') || (dir && clean.startsWith(dir));
 
         // 完整桶路径直接拼域名
         if (fromRoot) {
@@ -1094,10 +1127,63 @@
         }
       }
 
-      next = next.replace(/([^:]\/)\/+/g, '$1');
+      return next.replace(/([^:]\/)\/+/g, '$1');
+    }
+
+    /**
+     * 把 config.json 的 apk 解析成下载地址。没写时保留二维码参数里的原包。
+     * @param {object} config
+     */
+    function applyDefaultApk(config) {
+      /** 默认安卓包地址，空表示继续用二维码里的 apk */
+      const next = resolvePackageUrl(config && config.apk, config);
+
+      // 没写默认包时留着二维码参数里的地址，旧码不用改
+      if (!next) return;
+
       domesticApkUrl = next;
       const btnAndroid = document.getElementById('btnAndroid');
       if (btnAndroid) btnAndroid.href = domesticApkUrl;
+    }
+
+    /**
+     * 纯血鸿蒙且写了 harmonyApk 时换成特供包。字段为空则保持原地址。
+     * @param {object} config
+     */
+    function applyHarmonyApk(config) {
+      usingHarmonyApk = false;
+      /** 特供包路径，旧 config 没有这个字段 */
+      const named = String((config && config.harmonyApk) || '').trim();
+
+      // 没配特供包就别换，旧二维码继续下原来的 apk
+      if (!named || !isPureHarmony()) return;
+
+      /** 特供包下载地址 */
+      const next = resolvePackageUrl(named, config);
+
+      // 路径解析失败时别把已经定好的地址清空
+      if (!next) return;
+
+      usingHarmonyApk = true;
+      domesticApkUrl = next;
+      const btnAndroid = document.getElementById('btnAndroid');
+      if (btnAndroid) btnAndroid.href = domesticApkUrl;
+    }
+
+    /** 特供包按钮文案。只在已经决定换包之后改，普通安卓仍是原来的字 */
+    function paintHarmonyButton() {
+      const btnAndroid = document.getElementById('btnAndroid');
+      /** 按钮副标题 */
+      const sub = btnAndroid && btnAndroid.querySelector('[data-i18n="apkSubtitle"]');
+      /** 按钮主标题 */
+      const title = btnAndroid && btnAndroid.querySelector('[data-i18n="apkTitle"]');
+      /** 右侧角标 */
+      const tag = document.getElementById('tagAndroid');
+
+      // 节点不在时跳过，避免桌面结构变化把整页脚本打断
+      if (sub) sub.textContent = t('harmonySubtitle');
+      if (title) title.textContent = t('harmonyTitle');
+      if (tag) tag.textContent = t('tagHarmony');
     }
 
     /** 打开或关掉安装引导，失败时也留在这一层，不跳空白页 */
@@ -1261,6 +1347,32 @@
 
       // 3. 拉取商店链接与正式名称（只请求一次，后面分支共用）
       const config = await applyConfigMeta();
+
+      // 配了特供包的纯血鸿蒙不进商店，Google Play 在这套系统上打不开
+      if (usingHarmonyApk) {
+        statusBadge.classList.add('highlight');
+        statusText.innerText = t('statusHarmony');
+        btnAndroid.classList.remove('is-secondary');
+        btnApple.classList.add('is-secondary');
+        btnGoogle.classList.add('is-secondary');
+        downloadActions.prepend(btnAndroid);
+        paintHarmonyButton();
+
+        if (domesticApkUrl && !domesticApkUrl.includes('your-bucket')) {
+          // 电脑打开不自动下，避免把安装包拉到桌面浏览器的下载目录里又没法装
+          if (!isMobile) {
+            statusText.innerText = t('statusDesktopHarmony');
+            if (statusSpinner) statusSpinner.style.display = 'none';
+            return;
+          }
+          beginDomesticInstall();
+          return;
+        }
+
+        if (statusSpinner) statusSpinner.style.display = 'none';
+        statusText.innerText = t('statusChoose');
+        return;
+      }
 
       // 4. 根据当前设备对按钮做视觉主次排序与重组
       if (isApple) {

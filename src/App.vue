@@ -557,6 +557,14 @@
                   clearable
                 />
               </n-form-item>
+              <n-form-item label="鸿蒙 APK (可选)">
+                <n-auto-complete
+                  v-model:value="configDraft.harmonyApk"
+                  :options="apkOptions"
+                  placeholder="纯血鸿蒙特供包，留空则与普通安卓同一包"
+                  clearable
+                />
+              </n-form-item>
               <n-form-item label="应用 Logo (可选)">
                 <div class="config-logo-field">
                   <p v-if="configLogosLoading" class="hint config-logo-note">正在读取当前目录图片...</p>
@@ -840,6 +848,8 @@ const configDraft = reactive({
   appleUrl: '',
   googleUrl: '',
   apk: '',
+  /** 纯血鸿蒙特供包。留空时下载页不会换包 */
+  harmonyApk: '',
   logo: ''
 })
 
@@ -2607,6 +2617,16 @@ function buildConfigPayload() {
     googleUrl: String(configDraft.googleUrl || '').trim(),
     apk: String(configDraft.apk || '').trim()
   }
+  /** 纯血鸿蒙特供包。空着就删掉字段，避免把旧 config 写成空串 */
+  const harmonyApk = String(configDraft.harmonyApk || '').trim()
+
+  // 只有真填了路径才写入，旧配置保存后仍和原来一样
+  if (harmonyApk) {
+    data.harmonyApk = harmonyApk
+  } else {
+    // 留空时去掉键，避免把空串写进已经在线上的 config
+    delete data.harmonyApk
+  }
   /** 整理后的同目录 Logo 文件名或路径 */
   const logo = String(configDraft.logo || '').trim()
 
@@ -2626,12 +2646,13 @@ function buildConfigPayload() {
  * @param {{ name?: string, apk?: string }} [fallbacks] - 缺失字段时的默认回退值
  */
 function applyParsedConfig(parsed, fallbacks = {}) {
-  const { name, appleUrl, googleUrl, apk, logo, ...rest } = parsed || {}
+  const { name, appleUrl, googleUrl, apk, harmonyApk, logo, ...rest } = parsed || {}
   configExtra.value = rest
   configDraft.name = name || fallbacks.name || ''
   configDraft.appleUrl = appleUrl || ''
   configDraft.googleUrl = googleUrl || ''
   configDraft.apk = apk || fallbacks.apk || ''
+  configDraft.harmonyApk = typeof harmonyApk === 'string' ? harmonyApk : ''
   configDraft.logo = typeof logo === 'string' ? logo : ''
 }
 
@@ -2727,6 +2748,7 @@ async function openConfigModal(item, dir) {
   /** 列表中检测到的首个 APK 文件名 */
   const firstApk = apkOptions.value[0]?.value || ''
   configDraft.apk = firstApk
+  configDraft.harmonyApk = ''
   configDraft.logo = ''
   configRawText.value = ''
 
