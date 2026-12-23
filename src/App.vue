@@ -2431,8 +2431,8 @@ async function stampLogo(qrSrc, logoSrc) {
   }
 
   ctx.drawImage(qr, 0, 0)
-  /** Logo 最大占位边长，约占二维码边长的 28%（H 级容错可承受，保证扫码） */
-  const size = Math.round(qr.width * 0.28)
+  /** Logo 最大占位边长，约占二维码边长的 20%；28% 时白底块盖住约 13% 面积和中心定位点，微信扫不出 */
+  const size = Math.round(qr.width * 0.2)
   /** 白边，避免黑块贴到 Logo */
   const pad = Math.round(size * 0.14)
   /** 原图宽度 */
